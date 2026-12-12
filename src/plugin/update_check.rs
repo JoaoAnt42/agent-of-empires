@@ -192,6 +192,7 @@ fn padded_version(version: &str) -> String {
     match numeric_version(version).as_deref() {
         Some([major]) => format!("{major}.0.0"),
         Some([major, minor]) => format!("{major}.{minor}.0"),
+        Some([major, minor, patch]) => format!("{major}.{minor}.{patch}"),
         _ => version.to_owned(),
     }
 }
@@ -298,6 +299,8 @@ mod tests {
             ("2.0", "1.9.0+build.42", true),
             ("2.0", "2.0.0-rc.1", true),
             ("2", "2.0.1-rc.1", false),
+            ("1.2.2+build.1", "1.2.3.0", false),
+            ("1.2.4+build.1", "1.2.3.0", true),
         ] {
             for commit_moved in [true, false] {
                 assert_eq!(
