@@ -6134,13 +6134,14 @@ async fn a_fork_at_its_parents_workspace_folder_keeps_the_workspace() -> anyhow:
     crate::session::config::update_app_state(|state| {
         state.has_acknowledged_agent_hooks = true;
     })?;
-    let _adapters = crate::session::test_support::stub_claude_adapter_on_agent_path();
+    let _config_dir = crate::session::test_support::EnvGuard::unset(&["CLAUDE_CONFIG_DIR"]);
     let home = dirs::home_dir().unwrap();
     let _claude = crate::session::test_support::install_login_shell_path_command(
         &home,
         "claude",
-        "#!/bin/sh\nexit 1\n",
+        "#!/bin/sh\ncase \" $* \" in *\" --session-id \"*) exec sleep 300 ;; esac\nexit 1\n",
     );
+    let _adapters = crate::session::test_support::stub_claude_adapter_on_agent_path();
     let claude_store = home.join(".claude");
     std::fs::create_dir_all(&claude_store)?;
     let claude_store = claude_store.canonicalize()?;
