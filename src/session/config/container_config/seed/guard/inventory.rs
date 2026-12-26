@@ -231,11 +231,12 @@ fn identity(stat: &nix::sys::stat::FileStat) -> (u64, u64) {
 
 /// The command that gives `store` back to the Daemon's user, when it is sure to name the store
 /// and to help. A folder of the host's root shows the container's root isn't remapped, so it can
-/// still read the store afterwards. `--from=0` leaves an Agent running as another user its files,
-/// and a chown outside the Session's own store could hit the user's own.
+/// still read the store afterwards. `--from=0`, which macOS doesn't have, leaves an Agent running as
+/// another user its files, and a chown outside the Session's own store could hit the user's own.
 fn chown_repair(store: &Path, denied: &Path, owner: libc::uid_t) -> Option<String> {
     let user = nix::unistd::geteuid();
-    if owner != 0
+    if !cfg!(target_os = "linux")
+        || owner != 0
         || user.is_root()
         || !denied.starts_with(store)
         || !std::fs::symlink_metadata(store).is_ok_and(|store| store.is_dir())
