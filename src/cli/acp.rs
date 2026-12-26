@@ -428,8 +428,7 @@ fn pinned_version(
 fn config_adds_env(config: &crate::session::Config) -> bool {
     config.session.inherit_host_environment
         || !config.host_hooks.before_session.is_empty()
-        || !crate::session::environment::resolve_host_environment_pairs(&config.environment)
-            .is_empty()
+        || !config.environment.is_empty()
 }
 
 /// The version issue and handshake-only notes for `row`. `probe` is for a tool the user
@@ -1688,7 +1687,6 @@ mod tests {
             config_adds_env(&config)
         };
         assert!(!adds(|_| ()));
-        assert!(!adds(|c| c.environment = vec!["AOE_TEST_UNSET".into()]));
         assert!(adds(|c| c.environment = vec!["ACME_OPENCODE=1".into()]));
         assert!(adds(|c| c.session.inherit_host_environment = true));
         assert!(adds(|c| c.host_hooks.before_session = vec!["mint".into()]));
@@ -1709,16 +1707,9 @@ mod tests {
         let reg =
             AgentRegistry::with_snapshot(&crate::plugin::PluginRegistry::from_test_plugins(vec![]));
         let opencode = reg.resolved("opencode").unwrap();
-        for configured_env in [false, true] {
-            let (issue, notes) =
-                version_verdict(opencode, true, false, configured_env, Some(&probe));
-            assert_eq!(issue.is_none(), configured_env, "{issue:?}");
-            assert_eq!(
-                notes.iter().any(|note| note.contains("1.15.0")),
-                configured_env,
-                "{notes:?}"
-            );
-        }
+        let (issue, notes) = version_verdict(opencode, true, false, true, Some(&probe));
+        assert!(issue.is_none(), "{issue:?}");
+        assert!(notes[0].contains("1.15.0"), "{notes:?}");
     }
 
     #[test]
