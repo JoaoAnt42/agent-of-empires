@@ -231,8 +231,9 @@ fn identity(stat: &nix::sys::stat::FileStat) -> (u64, u64) {
 
 /// The command that gives `store` back to the Daemon's user, when it is sure to name the store
 /// and to help. A folder of the host's root shows the container's root isn't remapped, so it can
-/// still read the store afterwards. `--from=0`, which macOS doesn't have, leaves an Agent running as
-/// another user its files, and a chown outside the Session's own store could hit the user's own.
+/// still read the store afterwards. `--from=0`, which macOS doesn't have, and leaving the group alone
+/// keep an Agent running as another user its access, and a chown outside the Session's own store
+/// could hit the user's own.
 fn chown_repair(store: &Path, denied: &Path, owner: libc::uid_t) -> Option<String> {
     let user = nix::unistd::geteuid();
     if !cfg!(target_os = "linux")
@@ -244,8 +245,7 @@ fn chown_repair(store: &Path, denied: &Path, owner: libc::uid_t) -> Option<Strin
         return None;
     }
     Some(format!(
-        "sudo chown -R --from=0 {user}:{} {}",
-        nix::unistd::getegid(),
+        "sudo chown -R --from=0 {user} {}",
         shell_words::quote(store.to_str()?)
     ))
 }
@@ -288,11 +288,7 @@ mod tests {
         let root = 0;
 
         let offered = chown_repair(&store, &store.join("sessions"), root);
-        let group = nix::unistd::getegid();
-        let expected = format!(
-            "sudo chown -R --from=0 {user}:{group} '{}'",
-            store.display()
-        );
+        let expected = format!("sudo chown -R --from=0 {user} '{}'", store.display());
         assert_eq!(offered, Some(expected));
         for (case, store, denied, owner) in [
             ("a remapped user", &store, store.join("sessions"), 100_999),
