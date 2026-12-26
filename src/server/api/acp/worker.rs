@@ -214,7 +214,7 @@ pub async fn spawn_acp(
         Ok(info) => info,
         Err((e, exclusion)) => {
             match prepared {
-                Some(prepared) => prepared.fail_preparation(&agent, &e),
+                Some(prepared) => prepared.fail_preparation(&agent, &e, exclusion),
                 None => publish_unreadable_config(&state, &instance, exclusion, &e).await,
             }
             return launch_error_response("sandbox container ensure", &e);
@@ -697,7 +697,7 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
         Ok(info) => info,
         Err((error, exclusion)) => {
             match prepared {
-                Some(prepared) => prepared.fail_preparation(&agent, &error),
+                Some(prepared) => prepared.fail_preparation(&agent, &error, exclusion),
                 None => publish_unreadable_config(&state, &instance, exclusion, &error).await,
             }
             return launch_error_response("sandbox container ensure", &error);

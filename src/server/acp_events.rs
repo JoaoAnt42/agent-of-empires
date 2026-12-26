@@ -1784,6 +1784,8 @@ pub(crate) struct RetryStartingGuard {
 struct RetryFailure {
     message: String,
     cause: Option<crate::acp::state::StartupCause>,
+    /// Held until the error is stored, so a newer launch's error comes after it.
+    exclusion: Option<crate::server::acp_sandbox::LaunchExclusion>,
 }
 
 impl RetryStartingGuard {
@@ -1906,7 +1908,12 @@ impl RetryStartingGuard {
     /// Not a refusal the handler answers itself: a superseded or gone row, a blocked start, a
     /// required sandbox login, or an unavailable store, whose response already tells the waiting
     /// Client what to do.
-    pub(crate) fn fail_preparation(mut self, agent: &str, error: &anyhow::Error) {
+    pub(crate) fn fail_preparation(
+        mut self,
+        agent: &str,
+        error: &anyhow::Error,
+        exclusion: Option<crate::server::acp_sandbox::LaunchExclusion>,
+    ) {
         if error.is::<crate::session::LifecycleReservationError>()
             || error.is::<crate::session::SessionGone>()
             || error.is::<crate::session::StartBlocked>()
@@ -1923,6 +1930,7 @@ impl RetryStartingGuard {
                 crate::server::acp_sandbox::launch_error_text(error)
             ),
             cause: crate::acp::state::StartupCause::of_launch_error(error),
+            exclusion,
         });
     }
 
@@ -1956,6 +1964,7 @@ impl RetryStartingGuard {
             self.failure = Some(RetryFailure {
                 message: format!("Failed to start structured view agent {agent:?}: {error}"),
                 cause: None,
+                exclusion: None,
             });
         }
     }
@@ -2033,7 +2042,12 @@ async fn revert_retry_starting(
         .iter_mut()
         .find(|i| i.id == id && i.status == Status::Starting)
     {
-        if let Some(RetryFailure { message, cause }) = failure {
+        if let Some(RetryFailure {
+            message,
+            cause,
+            exclusion: _exclusion,
+        }) = failure
+        {
             tracing::info!(
                 target: "acp.retry_starting",
                 session = %id,
