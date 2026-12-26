@@ -1907,9 +1907,14 @@ mod tests {
             return;
         }
         let id = "s-unreadable-config";
-        let inside = format!(".claude/sandbox-v2/{id}/sessions");
+        let store = format!(".claude/sandbox-v2/{id}");
+        let inside = format!("{store}/sessions");
         let mut failures = Vec::new();
-        for (folder, in_store) in [(&*inside, true), (".claude/projects/blocked", false)] {
+        for (folder, parks) in [
+            (&*inside, true),
+            (&*store, false),
+            (".claude/projects/blocked", false),
+        ] {
             let home = crate::session::test_support::isolate_app_dir();
             let (_runtime, _path) = docker::construction_runtime();
             let _hooks = docker::ConstructionHookCleanup(id.into());
@@ -1931,8 +1936,8 @@ mod tests {
 
             let mut tick = Tick::default();
             tick.run(&state).await;
-            failures.extend(newest().map(|e| format!("in_store={in_store}: {e}")));
-            if in_store {
+            failures.extend(newest().map(|e| format!("{folder}: {e}")));
+            if parks {
                 for _ in 0..RECONCILER_MAX_RESPAWNS_IN_WINDOW + 1 {
                     state.acp_supervisor.note_startup_failure(id);
                     tick.run(&state).await;
