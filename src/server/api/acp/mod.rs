@@ -688,11 +688,11 @@ mod tests {
 
     #[tokio::test]
     #[serial_test::serial]
-    async fn an_unreadable_config_error_never_lands_on_the_launch_that_replaced_it() {
+    async fn an_unreadable_config_error_is_published_before_the_next_launch_starts() {
         use crate::server::acp_events::retry_test_gate::{fail_next_preparation, RevertGate};
-        fn unreadable() -> anyhow::Error {
+        fn unreadable(path: &str) -> anyhow::Error {
             crate::session::SandboxConfigUnreadable {
-                path: "/blocked".into(),
+                path: path.into(),
                 repair: None,
             }
             .into()
@@ -700,38 +700,45 @@ mod tests {
         let _home = crate::session::test_support::isolate_app_dir();
         let project = tempfile::tempdir().unwrap();
         let id = "sess-stale-unreadable";
-        let launcher = crate::server::test_support::succeeding_launcher();
-        let state = errored_retry_state_with(project.path(), id, launcher, None).await;
-        let spawn = || {
+        let state = errored_retry_state(project.path(), id).await;
+        fail_next_preparation(id, || unreadable("/first"));
+        fail_next_preparation(id, || unreadable("/second"));
+        let retry = || {
             let state = State(state.clone());
-            async move {
+            tokio::spawn(async move {
                 spawn_acp(state, Path(id.into()), retry_request())
                     .await
                     .into_response()
                     .status()
-            }
+            })
         };
-        fail_next_preparation(id, unreadable);
         let (gate, parked) = RevertGate::arm(&format!("{id}#unreadable"));
-        let failing = tokio::spawn(spawn());
+        let first = retry();
         let limit = std::time::Duration::from_secs(10);
         (tokio::time::timeout(limit, parked).await)
-            .expect("the failed launch parks")
+            .expect("the first failure parks")
             .unwrap();
-        assert!(spawn().await.is_success(), "the replacement launches");
-        state.acp_supervisor.shutdown(id).await.unwrap();
-        assert_eq!(
-            state.acp_supervisor.worker_state(id).await,
-            crate::daemon::AcpWorkerState::Absent
-        );
+        let lock = state.instance_lock(id).await;
+        assert!(lock.try_lock().is_err(), "the next launch has to wait");
+        let second = retry();
         gate.release();
-        let failed = tokio::time::timeout(limit, failing).await.unwrap().unwrap();
-        assert_eq!(failed, StatusCode::INTERNAL_SERVER_ERROR);
+        for failed in [first, second] {
+            let status = tokio::time::timeout(limit, failed).await.unwrap().unwrap();
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        }
         state.acp_supervisor.flush_events();
         let events = state.acp_event_store.replay_from(id, 0);
-        let error =
-            |(_, event): &(_, _)| matches!(event, crate::acp::Event::AgentStartupError { .. });
-        assert!(!events.iter().any(error), "{events:?}");
+        let folders: Vec<_> = (events.iter())
+            .filter_map(|(_, event)| match event {
+                crate::acp::Event::AgentStartupError {
+                    cause:
+                        Some(crate::acp::state::StartupCause::SandboxConfigUnreadable { path, .. }),
+                    ..
+                } => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(folders, ["/first", "/second"]);
     }
 
     /// A Retry from a Stopped row shows `Starting` through either handler, and its failed

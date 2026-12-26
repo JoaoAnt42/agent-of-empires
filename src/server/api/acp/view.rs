@@ -2501,17 +2501,28 @@ pub(crate) async fn admit_startup_error<'a>(
 )> {
     let namespace = state.profile_namespace.read().await;
     let instance = state.instance_lock(session_id).await.lock_owned().await;
+    launch_is_current(state, session_id, profile, generation)
+        .await
+        .then_some((namespace, instance))
+}
+
+/// Whether the row is still the one that launched. Callers hold the session's instance lock.
+pub(super) async fn launch_is_current(
+    state: &AppState,
+    session_id: &str,
+    profile: &str,
+    generation: u64,
+) -> bool {
     if *state.canonical_health.read().await != crate::daemon::RuntimeHealth::Healthy {
-        return None;
+        return false;
     }
-    let current = state.instances.read().await.iter().any(|row| {
+    state.instances.read().await.iter().any(|row| {
         row.id == session_id
             && row.source_profile == profile
             && row.lifecycle_generation == generation
             && row.is_structured()
             && row.terminal_handoff.is_none()
-    });
-    current.then_some((namespace, instance))
+    })
 }
 
 /// The startup error of a launch held for the sandbox login, published only while that

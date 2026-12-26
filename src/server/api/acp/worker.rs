@@ -188,16 +188,12 @@ pub async fn spawn_acp(
         .iter()
         .map(|p| (p.key.clone(), p.value.clone()))
         .collect();
-    let launched = state.acp_supervisor.last_generation(&id);
     #[cfg(test)]
     crate::server::acp_events::retry_test_gate::RevertGate::wait(&format!("{id}#prepare")).await;
     let ensured = match preparation_fault(&id) {
-        Some(fault) => {
-            drop(exclusion);
-            Err(fault)
-        }
+        Some(fault) => Err((fault, Some(exclusion))),
         None => {
-            crate::server::acp_sandbox::ensure_container_for_session_with_request_env(
+            crate::server::acp_sandbox::ensure_container_holding_exclusion(
                 native.clone(),
                 instance.clone(),
                 exclusion,
@@ -216,10 +212,10 @@ pub async fn spawn_acp(
     }
     let (sandbox_info, exclusion) = match ensured {
         Ok(info) => info,
-        Err(e) => {
+        Err((e, exclusion)) => {
             match prepared {
                 Some(prepared) => prepared.fail_preparation(&agent, &e),
-                None => publish_unreadable_config(&state, &instance, launched, &e).await,
+                None => publish_unreadable_config(&state, &instance, exclusion, &e).await,
             }
             return launch_error_response("sandbox container ensure", &e);
         }
@@ -675,19 +671,17 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
         Ok(store) => store,
         Err(response) => return response,
     };
-    let launched = state.acp_supervisor.last_generation(&id);
     #[cfg(test)]
     crate::server::acp_events::retry_test_gate::RevertGate::wait(&format!("{id}#prepare")).await;
     let ensured = match preparation_fault(&id) {
-        Some(fault) => {
-            drop(exclusion);
-            Err(fault)
-        }
+        Some(fault) => Err((fault, Some(exclusion))),
         None => {
-            crate::server::acp_sandbox::ensure_container_for_session(
+            crate::server::acp_sandbox::ensure_container_holding_exclusion(
                 native.clone(),
                 instance.clone(),
                 exclusion,
+                None,
+                Vec::new(),
             )
             .await
         }
@@ -701,10 +695,10 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
     }
     let (sandbox_info, exclusion) = match ensured {
         Ok(info) => info,
-        Err(error) => {
+        Err((error, exclusion)) => {
             match prepared {
                 Some(prepared) => prepared.fail_preparation(&agent, &error),
-                None => publish_unreadable_config(&state, &instance, launched, &error).await,
+                None => publish_unreadable_config(&state, &instance, exclusion, &error).await,
             }
             return launch_error_response("sandbox container ensure", &error);
         }
@@ -863,16 +857,16 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
     }
 }
 
-/// Takes the session's instance lock. `launched` is the last launch generation the failed
-/// attempt saw, so its error can't land on a newer launch.
+/// Published under the failed launch's `exclusion`, so its error can't land on a newer launch or
+/// replace a newer launch's error.
 async fn publish_unreadable_config(
     state: &Arc<AppState>,
     instance: &crate::session::Instance,
-    launched: u64,
+    exclusion: Option<crate::server::acp_sandbox::LaunchExclusion>,
     error: &anyhow::Error,
 ) {
-    let Some(cause @ StartupCause::SandboxConfigUnreadable { .. }) =
-        StartupCause::of_launch_error(error)
+    let (Some(cause @ StartupCause::SandboxConfigUnreadable { .. }), Some(_exclusion)) =
+        (StartupCause::of_launch_error(error), exclusion)
     else {
         return;
     };
@@ -888,14 +882,15 @@ async fn publish_unreadable_config(
         "sandbox container ensure failed: {}",
         crate::server::acp_sandbox::launch_error_text(error)
     );
-    let admission = super::view::admit_startup_error(
+    let current = super::view::launch_is_current(
         state,
         &instance.id,
         &instance.source_profile,
         instance.lifecycle_generation,
     )
     .await;
-    if admission.is_some() && state.acp_supervisor.no_launch_since(&instance.id, launched) {
+    let worker = state.acp_supervisor.worker_state(&instance.id).await;
+    if current && worker == crate::daemon::AcpWorkerState::Absent {
         state
             .acp_supervisor
             .publish_launch_error(&instance.id, message, Some(cause), false);
