@@ -702,9 +702,15 @@ mod tests {
         let _home = crate::session::test_support::isolate_app_dir();
         let project = tempfile::tempdir().unwrap();
         let limit = std::time::Duration::from_secs(10);
-        for (id, status, gate_suffix) in [
-            ("sess-unreadable-errored", Status::Error, "#unreadable"),
-            ("sess-unreadable-stopped", Status::Stopped, ""),
+        for (id, status, gate_suffix, restart) in [
+            (
+                "sess-unreadable-errored",
+                Status::Error,
+                "#unreadable",
+                false,
+            ),
+            ("sess-unreadable-stopped", Status::Stopped, "", false),
+            ("sess-unreadable-restarted", Status::Stopped, "", true),
         ] {
             let launcher = crate::server::test_support::succeeding_launcher();
             let state = errored_retry_state_with(project.path(), id, launcher, None).await;
@@ -713,17 +719,23 @@ mod tests {
             crate::server::test_support::seed_instances_on_disk_for_test("default", rows);
             fail_next_preparation(id, || unreadable("/first"));
             fail_next_preparation(id, || unreadable("/second"));
-            let retry = || {
+            let launch = |restart: bool| {
                 let state = State(state.clone());
                 tokio::spawn(async move {
-                    spawn_acp(state, Path(id.into()), retry_request())
-                        .await
-                        .into_response()
-                        .status()
+                    let id = Path(id.into());
+                    let response = if restart {
+                        restart_acp(state, id, retry_request())
+                            .await
+                            .into_response()
+                    } else {
+                        spawn_acp(state, id, retry_request()).await.into_response()
+                    };
+                    response.status()
                 })
             };
+            let retry = || launch(false);
             let (gate, parked) = RevertGate::arm(&format!("{id}{gate_suffix}"));
-            let first = retry();
+            let first = launch(restart);
             (tokio::time::timeout(limit, parked).await)
                 .expect("the first failure parks")
                 .unwrap();
