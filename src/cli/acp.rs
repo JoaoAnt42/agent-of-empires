@@ -496,11 +496,13 @@ fn version_verdict(
 
     let reason = match probe {
         None | Some(ProbeStatus::Missing) => None,
-        Some(ProbeStatus::Version { parsed }) => {
-            too_old(parsed).then(|| format!("installed {parsed}; {requires}"))
+        Some(ProbeStatus::Version { parsed }) if !too_old(parsed) => None,
+        Some(ProbeStatus::Version { parsed }) if !configured_env => {
+            Some(format!("installed {parsed}; {requires}"))
         }
-        Some(unread) => {
-            let why = match unread {
+        Some(inconclusive) => {
+            let why = match inconclusive {
+                ProbeStatus::Version { parsed } => format!("reported {parsed}"),
                 ProbeStatus::Unparseable { raw } => {
                     format!("reported an unparseable version `{raw}`")
                 }
@@ -1647,10 +1649,10 @@ mod tests {
             weird.as_ref(),
         );
         assert!(unknown.0.is_none() && unknown.1.len() == 1, "{unknown:?}");
-        for (probe, has_issue) in [(weird.clone(), false), (ver("1.15.0"), true)] {
+        for (probe, deferred) in [(weird, true), (ver(OPENCODE_MIN_VERSION), false)] {
             let (issue, notes) = version_verdict(opencode, true, false, true, probe.as_ref());
-            assert_eq!(issue.is_some(), has_issue, "{issue:?}");
-            assert_eq!(notes.is_empty(), has_issue, "{notes:?}");
+            assert!(issue.is_none(), "{issue:?}");
+            assert_eq!(notes.len(), usize::from(deferred), "{notes:?}");
         }
         let mut launcher = tool("npx", min("2.0.0"));
         launcher.spec.args = vec!["@acme/acme-acp".into()];
@@ -1669,6 +1671,33 @@ mod tests {
             assert!(issue.is_none() && notes.len() == 1, "{issue:?} {notes:?}");
         }
         assert!(version_verdict(base, false, true, false, None).1.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn doctor_defers_an_old_version_when_a_wrapper_may_pick_another_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::session::test_support::EnvGuard::set(&[("ACME_OPENCODE", "1.16.0")]);
+        let dir = tempfile::tempdir().unwrap();
+        let wrapper = dir.path().join("opencode");
+        std::fs::write(&wrapper, "#!/bin/sh\necho \"${ACME_OPENCODE:-1.15.0}\"\n").unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let probe =
+            crate::acp::version_probe::probe_binary_version(wrapper.to_str().unwrap()).await;
+
+        let reg =
+            AgentRegistry::with_snapshot(&crate::plugin::PluginRegistry::from_test_plugins(vec![]));
+        let opencode = reg.resolved("opencode").unwrap();
+        for configured_env in [false, true] {
+            let (issue, notes) =
+                version_verdict(opencode, true, false, configured_env, Some(&probe));
+            assert_eq!(issue.is_none(), configured_env, "{issue:?}");
+            assert_eq!(
+                notes.iter().any(|note| note.contains("1.15.0")),
+                configured_env,
+                "{notes:?}"
+            );
+        }
     }
 
     #[test]
