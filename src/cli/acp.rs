@@ -424,9 +424,16 @@ fn pinned_version(
     }
 }
 
+/// Whether a session gets variables from `config` that the version probe doesn't.
+fn config_adds_env(config: &crate::session::Config) -> bool {
+    config.session.inherit_host_environment
+        || !config.host_hooks.before_session.is_empty()
+        || !crate::session::environment::resolve_host_environment_pairs(&config.environment)
+            .is_empty()
+}
+
 /// The version issue and handshake-only notes for `row`. `probe` is for a tool the user
-/// installs; a pinned copy is judged by its pin. `configured_env` means a session gets
-/// variables from the config that the probe doesn't.
+/// installs; a pinned copy is judged by its pin. `configured_env` is [`config_adds_env`].
 fn version_verdict(
     row: &ResolvedAcpAgent,
     command_present: bool,
@@ -717,7 +724,7 @@ async fn doctor(
     let config = crate::session::config::profile_config::resolve_config_or_warn(
         &crate::session::config::effective_profile(profile),
     );
-    let configured_env = config.session.inherit_host_environment || !config.environment.is_empty();
+    let configured_env = config_adds_env(&config);
     let mut agent_entries: Vec<AgentDoctorEntry> = Vec::new();
     for row in &rows {
         let (name, spec) = (&row.id, &row.spec);
@@ -1671,6 +1678,20 @@ mod tests {
             assert!(issue.is_none() && notes.len() == 1, "{issue:?} {notes:?}");
         }
         assert!(version_verdict(base, false, true, false, None).1.is_empty());
+    }
+
+    #[test]
+    fn config_adds_env_covers_every_source_a_session_reads() {
+        let adds = |edit: fn(&mut crate::session::Config)| {
+            let mut config = crate::session::Config::default();
+            edit(&mut config);
+            config_adds_env(&config)
+        };
+        assert!(!adds(|_| ()));
+        assert!(!adds(|c| c.environment = vec!["AOE_TEST_UNSET".into()]));
+        assert!(adds(|c| c.environment = vec!["ACME_OPENCODE=1".into()]));
+        assert!(adds(|c| c.session.inherit_host_environment = true));
+        assert!(adds(|c| c.host_hooks.before_session = vec!["mint".into()]));
     }
 
     #[cfg(unix)]
